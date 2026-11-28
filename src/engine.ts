@@ -2,7 +2,7 @@ export type Cell = 0|1|2;
 export type PuzzleShape = {width:number;height:number;solution:readonly (readonly number[])[]};
 export type Puzzle = PuzzleShape & {id:string;title:string;subtitle:string;color:string};
 export type GridState = {cells:Cell[];elapsedMs:number;solved:boolean;assisted:boolean};
-type SavedGridFields = {cells:unknown;elapsedMs:unknown;assisted?:unknown};
+type SavedGridFields = {cells:unknown;elapsedMs:number;assisted?:unknown};
 type SolverCell = -1|0|1;
 
 /** Pure, dependency-free nonogram rules. Cell values: 0 unknown, 1 ink, 2 cross. */
@@ -45,15 +45,15 @@ export function applyCell(puzzle:PuzzleShape, state:GridState, index:number, val
 }
 
 /** Reject corrupt, incompatible or unbounded saves. Never trust a saved completion flag. */
-export function validateSave(puzzle:PuzzleShape, input:unknown):GridState|null {
-  const raw=input as SavedGridFields|null;
-  if (!raw || typeof raw !== 'object' || !Array.isArray(raw.cells) ||
-      raw.cells.length !== puzzle.width * puzzle.height ||
-      !Array.from(raw.cells).every(cell => Number.isInteger(cell) && cell >= 0 && cell <= 2) ||
-      typeof raw.elapsedMs!=='number' || !Number.isFinite(raw.elapsedMs) || raw.elapsedMs < 0 || raw.elapsedMs > 315360000000 ||
-      (raw.assisted !== undefined && typeof raw.assisted !== 'boolean')) return null;
-  const cells = [...raw.cells] as Cell[];
-  return { cells, elapsedMs: Math.floor(raw.elapsedMs), solved: isSolved(puzzle, cells), assisted: raw.assisted === true };
+// The public boundary accepts arbitrary input; the implementation validates every declared field.
+export function validateSave(puzzle:PuzzleShape, raw:unknown):GridState|null {
+  if (!raw || typeof raw !== 'object' || !Array.isArray((raw as SavedGridFields).cells) ||
+      ((raw as SavedGridFields).cells as number[]).length !== puzzle.width * puzzle.height ||
+      !Array.from((raw as SavedGridFields).cells as number[]).every(cell => Number.isInteger(cell) && cell >= 0 && cell <= 2) ||
+      !Number.isFinite((raw as SavedGridFields).elapsedMs) || (raw as SavedGridFields).elapsedMs < 0 || (raw as SavedGridFields).elapsedMs > 315360000000 ||
+      ((raw as SavedGridFields).assisted !== undefined && typeof (raw as SavedGridFields).assisted !== 'boolean')) return null;
+  const cells = [...(raw as SavedGridFields).cells as Cell[]] as Cell[];
+  return { cells, elapsedMs: Math.floor((raw as SavedGridFields).elapsedMs), solved: isSolved(puzzle, cells), assisted: (raw as SavedGridFields).assisted === true };
 }
 
 /** Enumerate line placements. Solver cells use -1 unknown, 0 empty, 1 filled. */
