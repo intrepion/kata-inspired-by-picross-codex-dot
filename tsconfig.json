@@ -1,0 +1,18 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "types": [
+      "vite/client"
+    ],
+    "strict": true,
+    "rootDir": "src",
+    "outDir": "src",
+    "noEmitOnError": true
+  },
+  "include": [
+    "src/*.ts"
+  ],
+  "exclude": []
+}
