@@ -38,12 +38,12 @@ export function applyCell(puzzle, state, index, value) {
     return true;
 }
 /** Reject corrupt, incompatible or unbounded saves. Never trust a saved completion flag. */
-export function validateSave(puzzle, input) {
-    const raw = input;
+// The public boundary accepts arbitrary input; the implementation validates every declared field.
+export function validateSave(puzzle, raw) {
     if (!raw || typeof raw !== 'object' || !Array.isArray(raw.cells) ||
         raw.cells.length !== puzzle.width * puzzle.height ||
         !Array.from(raw.cells).every(cell => Number.isInteger(cell) && cell >= 0 && cell <= 2) ||
-        typeof raw.elapsedMs !== 'number' || !Number.isFinite(raw.elapsedMs) || raw.elapsedMs < 0 || raw.elapsedMs > 315360000000 ||
+        !Number.isFinite(raw.elapsedMs) || raw.elapsedMs < 0 || raw.elapsedMs > 315360000000 ||
         (raw.assisted !== undefined && typeof raw.assisted !== 'boolean'))
         return null;
     const cells = [...raw.cells];

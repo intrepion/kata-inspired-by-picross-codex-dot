@@ -57,11 +57,12 @@ $('#app').innerHTML = `
 <dialog id="modal" aria-labelledby="modal-title"><div class="dialog-content" id="dialog-content"></div></dialog>`;
 function renderList() { const groups = [5, 10, 15, 20]; $('#puzzle-list').innerHTML = groups.map(w => { const list = PUZZLES.filter(p => p.width === w); if (!list.length)
     return ''; return `<div class="puzzle-group"><div class="group-label"><span>${w} × ${list[0].height}</span><span>${w === 5 ? 'A gentle start' : w === 10 ? 'Find your rhythm' : w === 15 ? 'Look a little closer' : 'The long view'}</span></div><div class="puzzle-buttons">${list.map(p => `<button data-puzzle="${p.id}" class="${p.id === puzzle.id ? 'current' : ''} ${sessions[p.id].solved ? 'complete' : ''}" aria-label="Puzzle ${PUZZLES.indexOf(p) + 1}, ${p.width} by ${p.height}${sessions[p.id].solved ? ', solved' : ''}" ${p.id === puzzle.id ? 'aria-current="true"' : ''}><span>${sessions[p.id].solved ? '✓' : String(PUZZLES.indexOf(p) + 1).padStart(2, '0')}</span><small>${sessions[p.id].solved ? p.title : '???'}</small></button>`).join('')}</div></div>`; }).join(''); $('#collection-count').textContent = `${countCompleted()} / ${PUZZLES.length}`; document.querySelectorAll('[data-puzzle]').forEach(el => el.onclick = () => choose(el.dataset.puzzle)); }
+// Preserve the browser’s original Web IDL number-to-string conversion for CSS custom properties.
 function renderBoard() {
     const clues = cluesForPuzzle(puzzle);
     const w = puzzle.width, h = puzzle.height;
-    $('#board').style.setProperty('--cols', String(w));
-    $('#board').style.setProperty('--rows', String(h));
+    $('#board').style.setProperty('--cols', w);
+    $('#board').style.setProperty('--rows', h);
     $('#board').className = `size-${w}`;
     $('#board').innerHTML = `<div class="corner"><span>${String(PUZZLES.indexOf(puzzle) + 1).padStart(2, '0')}</span></div><div class="col-clues">${clues.cols.map((c, i) => `<button class="clue col-clue" data-line="c${i}" aria-label="Column ${i + 1} clues ${c.join(', ')}">${c.map(v => `<span>${v}</span>`).join('')}</button>`).join('')}</div><div class="row-clues">${clues.rows.map((r, i) => `<button class="clue row-clue" data-line="r${i}" aria-label="Row ${i + 1} clues ${r.join(', ')}">${r.map(v => `<span>${v}</span>`).join('')}</button>`).join('')}</div><div class="cells" role="grid" aria-label="Puzzle cells" aria-rowcount="${h}" aria-colcount="${w}">${Array.from({ length: w * h }, (_, i) => `<button class="cell ${(i % w + 1) % 5 === 0 ? 'fifth-col' : ''} ${(Math.floor(i / w) + 1) % 5 === 0 ? 'fifth-row' : ''}" role="gridcell" data-cell="${i}" aria-rowindex="${Math.floor(i / w) + 1}" aria-colindex="${i % w + 1}" tabindex="${i === selected ? 0 : -1}"></button>`).join('')}</div>`;
     $('#board').oncontextmenu = e => e.preventDefault();
