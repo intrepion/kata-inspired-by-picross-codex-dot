@@ -2,6 +2,7 @@ name: Test and publish Quiet Grid
 on:
   push:
     branches: [main]
+  pull_request:
   workflow_dispatch:
 permissions:
   contents: read
@@ -18,15 +19,21 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      - run: npm run typecheck
+      - run: npm run compile
+      - run: git diff --exit-code -- src/main.js src/engine.js src/puzzles.js
       - run: npm run check
       - run: npm test
       - run: npm run build
       - run: npm run verify:captures
       - uses: actions/configure-pages@v5.0.0
+        if: github.event_name != 'pull_request'
       - uses: actions/upload-pages-artifact@v4.0.0
+        if: github.event_name != 'pull_request'
         with:
           path: dist
   deploy:
+    if: github.event_name != 'pull_request'
     needs: build
     runs-on: ubuntu-latest
     permissions:
