@@ -77,3 +77,16 @@ See [validation notes](docs/VALIDATION.md). The Arcade screenshots are genuine l
 MIT, copyright 2026 Oliver Forral. Code, original puzzles, and original interface are covered by [LICENSE](LICENSE). Picross is a trademark associated with Nintendo; this independent educational project is not affiliated with or endorsed by Nintendo or Jupiter. No commercial puzzles, assets, source code, or logos are copied.
 
 The combined `.gitignore` includes Linux, Windows, and macOS global templates from [github/gitignore](https://github.com/github/gitignore/tree/main/Global), plus Node/build outputs. The dependency lockfile is tracked.
+
+## Coverage (report only)
+
+With the pinned development dependencies installed:
+
+```sh
+npx playwright install --only-shell chromium
+npm run coverage
+```
+
+Set `QUIET_GRID_CHROMIUM` to an existing headless Chromium executable to skip the browser download. The command instruments the three authored TypeScript application modules in a temporary directory, verifies that their ordinary compilation matches the committed JavaScript, and runs the existing engine suite and an interactive Chromium scenario over loopback. It reports the two suites separately and together. The browser checks clues, fill/mark/erase, undo/redo, assistance, puzzle completion, hints, restart, pause, keyboard controls, and save persistence.
+
+The JSON report counts unique executable statement-start lines and Istanbul branch alternatives, and includes boolean hit maps so repeated runs can be compared. These are not all possible user actions or condition combinations. No coverage threshold is enforced.

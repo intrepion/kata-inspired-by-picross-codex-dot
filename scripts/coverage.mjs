@@ -1,0 +1,276 @@
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, readdirSync, rmSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { createServer } from 'node:http';
+import { chromium } from 'playwright';
+import cov from 'istanbul-lib-coverage';
+import instrument from 'istanbul-lib-instrument';
+import ts from 'typescript';
+
+const root = fileURLToPath(new URL('../', import.meta.url));
+const temp = mkdtempSync(path.join(tmpdir(), 'quiet-grid-coverage-'));
+try {
+  await run();
+} finally {
+  rmSync(temp, { recursive: true, force: true });
+}
+
+async function run() {
+  mkdirSync(path.join(temp, 'src'));
+  mkdirSync(path.join(temp, 'tests'));
+  writeFileSync(path.join(temp, 'package.json'), '{"type":"module"}');
+  const read = (f) => readFileSync(path.join(root, f), 'utf8');
+  const maps = {},
+    generated = {};
+  const files = readdirSync(path.join(root, 'src'))
+    .filter((f) => f.endsWith('.ts'))
+    .map((f) => 'src/' + f)
+    .sort();
+  assert.deepEqual(files, ['src/engine.ts', 'src/main.ts', 'src/puzzles.ts']);
+  for (const f of files) {
+    const opts = { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext };
+    const source = read(f),
+      jsName = f.replace(/\.ts$/, '.js');
+    assert.equal(
+      ts.transpileModule(source, { fileName: f, compilerOptions: opts }).outputText.replace(/\r\n/g, '\n'),
+      read(jsName).replace(/\r\n/g, '\n'),
+    );
+    const instrumenter = instrument.createInstrumenter({
+      coverageVariable: '__quietGridCoverage__',
+      parserPlugins: ['typescript'],
+    });
+    const code = instrumenter.instrumentSync(source, f);
+    maps[f] = JSON.parse(JSON.stringify(instrumenter.lastFileCoverage()));
+    const emitted = ts.transpileModule(code, { fileName: f, compilerOptions: opts, reportDiagnostics: true });
+    assert.deepEqual(emitted.diagnostics, []);
+    generated['/' + jsName] = emitted.outputText;
+    writeFileSync(path.join(temp, jsName), emitted.outputText);
+  }
+  const enginePath = path.join(temp, 'engine.json');
+  writeFileSync(
+    path.join(temp, 'tests/engine.test.js'),
+    read('tests/engine.test.js') +
+      "\nimport {after} from 'node:test';\nimport {writeFileSync} from 'node:fs';\nafter(()=>writeFileSync(" +
+      JSON.stringify(enginePath) +
+      ',JSON.stringify(globalThis.__quietGridCoverage__)));\n',
+  );
+  console.error(execFileSync(process.execPath, ['--test', 'tests/engine.test.js'], { cwd: temp, encoding: 'utf8' }));
+  const engine = JSON.parse(readFileSync(enginePath, 'utf8'));
+  assert.deepEqual(Object.keys(engine).sort(), ['src/engine.ts', 'src/puzzles.ts']);
+  const make = () => cov.createCoverageMap(structuredClone(maps));
+  function check(coverage, f) {
+    assert.equal(coverage.path, f);
+    for (const k of ['statementMap', 'fnMap', 'branchMap'])
+      assert.deepEqual(JSON.parse(JSON.stringify(coverage[k])), maps[f][k]);
+  }
+  function add(cov, data) {
+    for (const [f, c] of Object.entries(data)) {
+      check(c, f);
+      const counts = cov.fileCoverageFor(f);
+      for (const k of ['s', 'f', 'b']) {
+        assert.deepEqual(Object.keys(c[k]), Object.keys(counts[k]));
+        for (const id in c[k]) {
+          if (k === 'b') {
+            assert.equal(c[k][id].length, counts[k][id].length);
+            c[k][id].forEach((n, i) => {
+              counts[k][id][i] += n;
+            });
+          } else counts[k][id] += c[k][id];
+        }
+      }
+    }
+  }
+  const engineMap = make();
+  add(engineMap, engine);
+  const s = createServer((req, res) => {
+    const p = req.url;
+    let mime = 'text/javascript';
+    let body = generated[p];
+    if (p === '/') {
+      mime = 'text/html';
+      body = read('index.html');
+    }
+    if (p === '/src/style.css')
+      body =
+        "const link=document.createElement('link');link.rel='stylesheet';link.href='/src/stylesheet.css';document.head.append(link);";
+    if (p === '/src/stylesheet.css') {
+      mime = 'text/css';
+      body = read('src/style.css');
+    }
+    if (p === '/favicon.svg') {
+      mime = 'image/svg+xml';
+      body = read('public/favicon.svg');
+    }
+    if (body === undefined) {
+      res.writeHead(404).end();
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': mime + '; charset=utf-8' }).end(body);
+  });
+  await new Promise((r) => s.listen(0, '127.0.0.1', r));
+  const url = 'http://127.0.0.1:' + s.address().port;
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: process.env.QUIET_GRID_CHROMIUM });
+    const page = await browser.newPage({ viewport: { width: 1440, height: 1050 } });
+    page.setDefaultTimeout(8000);
+    await page.route('**/*', (route) =>
+      route
+        .request()
+        .url()
+        .startsWith(url + '/')
+        ? route.continue()
+        : route.abort(),
+    );
+    const errors = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    await page.addInitScript(() => {
+      // Fix the hint's random row/column and let the test advance the game's visible timer explicitly.
+      Math.random = () => 0.42;
+      let now = 100;
+      Object.defineProperty(performance, 'now', { value: () => now });
+      const setInterval = window.setInterval.bind(window);
+      window.setInterval = (callback, delay, ...args) => {
+        if (delay !== 1000) return setInterval(callback, delay, ...args);
+        window.advanceQuietGridSecond = () => {
+          now += 1000;
+          callback(...args);
+        };
+        return 0;
+      };
+    });
+    await page.goto(url + '/');
+    const by = (id) => page.locator('#' + id),
+      c = (i) => page.locator('[data-cell="' + i + '"]'),
+      clue = (id) => page.locator('[data-line="' + id + '"]');
+    const press = async (el, v) => assert.equal(await el.getAttribute('aria-pressed'), String(v));
+    const marked = async (i, v) => assert.match(await c(i).getAttribute('aria-label'), new RegExp(v + '$'));
+    await c(0).waitFor();
+    assert.equal(await page.getByRole('gridcell').count(), 25);
+    await page.evaluate(() => window.advanceQuietGridSecond());
+    assert.equal(await by('timer').textContent(), '00:01');
+    assert.equal(await clue('r0').getAttribute('aria-label'), 'Row 1 clues 1, 1');
+    assert.equal(await clue('c2').getAttribute('aria-label'), 'Column 3 clues 4');
+    await c(1).click();
+    await c(3).click();
+    await marked(1, 'filled');
+    await press(clue('r0'), true);
+    await by('undo').click();
+    await marked(3, 'unknown');
+    await press(clue('r0'), false);
+    await by('redo').click();
+    await marked(3, 'filled');
+    await press(clue('r0'), true);
+    await page.locator('[data-tool="2"]').click();
+    await c(0).click();
+    await marked(0, 'marked empty');
+    await page.locator('[data-tool="0"]').click();
+    await c(0).click();
+    await marked(0, 'unknown');
+    await by('auto-gray').uncheck();
+    await press(clue('r0'), false);
+    await clue('r0').click();
+    await press(clue('r0'), true);
+    await clue('r0').click();
+    await press(clue('r0'), false);
+    await by('auto-gray').check();
+    await press(clue('r0'), true);
+    await by('check-errors').check();
+    await page.locator('[data-tool="1"]').click();
+    await c(0).click();
+    await marked(0, 'marked empty');
+    assert.equal(await by('status').textContent(), 'That square is empty. Marked \u00d7.');
+    assert.equal(await by('assist-label').textContent(), 'Assisted');
+    await by('check-errors').uncheck();
+    for (const i of [6, 7, 8, 12, 16, 17, 18, 20, 21, 22, 23, 24]) await c(i).click();
+    await by('solved-banner').waitFor();
+    assert.equal(await by('revealed-name').textContent(), 'Little sprout');
+    assert.equal(await by('collection-count').textContent(), '1 / 12');
+    await by('next').click();
+    assert.equal(await by('collection-count').textContent(), '1 / 12');
+    await by('hint').click();
+    await by('confirm-hint').click();
+    assert.equal(await by('assist-label').textContent(), 'Assisted');
+    assert.equal(await page.locator('.cell.filled,.cell.marked').count(), 9);
+    await by('restart').click();
+    await page.getByRole('button', { name: 'Keep playing' }).click();
+    assert.equal(await page.locator('.cell.filled,.cell.marked').count(), 9);
+    await by('restart').click();
+    await by('confirm-restart').click();
+    assert.equal(await page.locator('.cell.filled,.cell.marked').count(), 0);
+    assert.equal(await by('collection-count').textContent(), '1 / 12');
+    await by('pause').click();
+    await by('pause-cover').waitFor();
+    assert.equal(await by('board').evaluate((e) => e.inert), true);
+    await by('resume').click();
+    await by('pause-cover').waitFor({ state: 'hidden' });
+    await c(0).focus();
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('X');
+    await page.keyboard.press('Space');
+    await marked(1, 'marked empty');
+    await page.keyboard.press('Control+z');
+    await marked(1, 'unknown');
+    await page.keyboard.press('Control+y');
+    await marked(1, 'marked empty');
+    await by('help').click();
+    await by('modal').waitFor();
+    await page.getByRole('button', { name: 'Close instructions' }).click();
+    const ui = await page.evaluate(() => globalThis.__quietGridCoverage__);
+    assert.deepEqual(Object.keys(ui).sort(), files);
+    const uiMap = make();
+    add(uiMap, ui);
+    const merged = make();
+    add(merged, engine);
+    add(merged, ui);
+    await page.reload();
+    await c(0).waitFor();
+    await marked(1, 'marked empty');
+    assert.equal(await by('collection-count').textContent(), '1 / 12');
+    assert.deepEqual(errors, []);
+    const summarize = (m) => ({
+      total: m.getCoverageSummary().toJSON(),
+      files: Object.fromEntries(
+        m
+          .files()
+          .sort()
+          .map((f) => [f, m.fileCoverageFor(f).toSummary().toJSON()]),
+      ),
+    });
+    const hits = (m) =>
+      Object.fromEntries(
+        m
+          .files()
+          .sort()
+          .map((f) => {
+            const file = m.fileCoverageFor(f);
+            return [
+              f,
+              {
+                lines: Object.fromEntries(Object.entries(file.getLineCoverage()).map(([id, count]) => [id, count > 0])),
+                branches: Object.fromEntries(
+                  Object.entries(file.b).map(([id, counts]) => [id, counts.map((count) => count > 0)]),
+                ),
+              },
+            ];
+          }),
+      );
+    const result = {
+      engine: summarize(engineMap),
+      ui: summarize(uiMap),
+      merged: summarize(merged),
+      hitMaps: { engine: hits(engineMap), ui: hits(uiMap), merged: hits(merged) },
+      mode: 'report-only',
+    };
+    console.log(JSON.stringify(result, null, 2));
+  } finally {
+    try {
+      await browser?.close();
+    } finally {
+      s.close();
+    }
+  }
+}
