@@ -253,6 +253,37 @@ async function run() {
     await by('check-errors').check();
     await page.locator('[data-puzzle]').last().click();
     assert.equal(await by('assist-label').textContent(), 'Assisted');
+    // A drag is one history entry, even when it crosses a square twice.
+    await page.locator('[data-tool="2"]').click();
+    const center = async (i) => {
+      const { x, y, width, height } = await c(i).boundingBox();
+      return [x + width / 2, y + height / 2];
+    };
+    await page.mouse.move(...await center(0));
+    await page.mouse.down();
+    await page.mouse.move(...await center(1));
+    await page.mouse.move(...await center(0));
+    await page.mouse.move(...await center(2));
+    await page.mouse.up();
+    for (const i of [0, 1, 2]) await marked(i, 'marked empty');
+    await by('undo').click();
+    for (const i of [0, 1, 2]) await marked(i, 'unknown');
+    await by('redo').click();
+    for (const i of [0, 1, 2]) await marked(i, 'marked empty');
+
+    // While instructions are open, Escape closes the dialog without pausing the game.
+    await by('guide-help').click();
+    await by('modal').waitFor();
+    await page.keyboard.press('Escape');
+    await by('modal').waitFor({ state: 'hidden' });
+    assert.equal(await by('board').evaluate((e) => e.inert), false);
+    // Dispatch the browser lifecycle signal explicitly; headless tab focus is not portable.
+    await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+    await by('pause-cover').waitFor();
+    await by('resume').click();
+    await by('pause-cover').waitFor({ state: 'hidden' });
+    for (const i of [0, 1, 2]) await marked(i, 'marked empty');
+    assert.deepEqual(errors, []);
     const restored = await page.evaluate(() => globalThis.__quietGridCoverage__);
     add(uiMap, restored);
     add(merged, restored);
