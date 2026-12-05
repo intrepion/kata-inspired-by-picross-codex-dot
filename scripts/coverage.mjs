@@ -231,6 +231,51 @@ async function run() {
     await marked(1, 'marked empty');
     assert.equal(await by('collection-count').textContent(), '1 / 12');
     assert.deepEqual(errors, []);
+    // Include the restored instance, not only the first page's counters.
+    await c(1).focus();
+    await page.keyboard.press('ArrowLeft');
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('ArrowUp');
+    await page.keyboard.press('Shift+Enter');
+    await marked(0, 'marked empty');
+    await page.keyboard.press('Control+z');
+    await marked(0, 'unknown');
+    await page.keyboard.press('Control+Shift+z');
+    await marked(0, 'marked empty');
+    await page.keyboard.press('Escape');
+    await by('pause-cover').waitFor();
+    await page.keyboard.press('Escape');
+    await by('pause-cover').waitFor({ state: 'hidden' });
+    await c(2).click({ button: 'right' });
+    await marked(2, 'marked empty');
+    await c(2).click({ button: 'right' });
+    await marked(2, 'unknown');
+    await by('check-errors').check();
+    await page.locator('[data-puzzle]').last().click();
+    assert.equal(await by('assist-label').textContent(), 'Assisted');
+    const restored = await page.evaluate(() => globalThis.__quietGridCoverage__);
+    add(uiMap, restored);
+    add(merged, restored);
+
+    const noStorage = await browser.newPage();
+    try {
+      await noStorage.route('**/*', route => route.request().url().startsWith(url + '/') ? route.continue() : route.abort());
+      await noStorage.addInitScript(() => {
+        Storage.prototype.getItem = () => { throw new Error('Storage unavailable'); };
+        Storage.prototype.setItem = () => { throw new Error('Storage unavailable'); };
+      });
+      await noStorage.goto(url);
+      await noStorage.locator('[data-puzzle]').nth(1).click();
+      assert.match(await noStorage.locator('#status').textContent(), /Browser storage is unavailable/);
+      await noStorage.locator('[data-tool="2"]').click();
+      await noStorage.locator('[data-cell="0"]').click();
+      assert.match(await noStorage.locator('[data-cell="0"]').getAttribute('aria-label'), /marked empty/);
+      const blocked = await noStorage.evaluate(() => globalThis.__quietGridCoverage__);
+      add(uiMap, blocked);
+      add(merged, blocked);
+    } finally {
+      await noStorage.close();
+    }
     const summarize = (m) => ({
       total: m.getCoverageSummary().toJSON(),
       files: Object.fromEntries(
