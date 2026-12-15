@@ -142,6 +142,23 @@ async function run() {
         return 0;
       };
     });
+    await page.addInitScript(() => {
+      window.quietGridTones = [];
+      class TestAudioContext {
+        currentTime = 0;
+        destination = {};
+        createOscillator() {
+          return { frequency: { value: 0 }, connect() {}, start() { window.quietGridTones.push(this.frequency.value); }, stop() {} };
+        }
+        createGain() { return { connect() {}, gain: { setValueAtTime() {}, exponentialRampToValueAtTime() {} } }; }
+        close() {}
+      }
+      window.AudioContext = TestAudioContext;
+      window.useLegacyQuietAudio = () => {
+        window.AudioContext = undefined;
+        window.webkitAudioContext = TestAudioContext;
+      };
+    });
     await page.goto(url + '/');
     const by = (id) => page.locator('#' + id),
       c = (i) => page.locator('[data-cell="' + i + '"]'),
@@ -154,8 +171,10 @@ async function run() {
     assert.equal(await by('timer').textContent(), '00:01');
     assert.equal(await clue('r0').getAttribute('aria-label'), 'Row 1 clues 1, 1');
     assert.equal(await clue('c2').getAttribute('aria-label'), 'Column 3 clues 4');
+    await by('sound').check();
     await c(1).click();
     await c(3).click();
+    assert.deepEqual(await page.evaluate(() => window.quietGridTones), [390, 390, 390]);
     await marked(1, 'filled');
     await press(clue('r0'), true);
     await by('undo').click();
@@ -177,6 +196,7 @@ async function run() {
     await clue('r0').click();
     await press(clue('r0'), false);
     await by('auto-gray').check();
+    await clue('r0').click();
     await press(clue('r0'), true);
     await by('check-errors').check();
     await page.locator('[data-tool="1"]').click();
@@ -184,11 +204,28 @@ async function run() {
     await marked(0, 'marked empty');
     assert.equal(await by('status').textContent(), 'That square is empty. Marked \u00d7.');
     assert.equal(await by('assist-label').textContent(), 'Assisted');
+    const tones = await page.evaluate(() => window.quietGridTones.length);
+    // This invalid fill is already crossed, so it cannot change the drawing or replay audio.
+    await c(0).press('Space');
+    assert.equal(await page.evaluate(() => window.quietGridTones.length), tones);
     await by('check-errors').uncheck();
     for (const i of [6, 7, 8, 12, 16, 17, 18, 20, 21, 22, 23, 24]) await c(i).click();
     await by('solved-banner').waitFor();
     assert.equal(await by('revealed-name').textContent(), 'Little sprout');
     assert.equal(await by('collection-count').textContent(), '1 / 12');
+    assert.equal(await page.evaluate(() => window.quietGridTones.at(-1)), 740);
+    await c(1).click();
+    await c(1).press('Space');
+    await marked(1, 'filled');
+    await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+    assert.equal(await by('pause-cover').isVisible(), false);
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+      document.dispatchEvent(new Event('visibilitychange'));
+      delete document.hidden;
+    });
+    assert.equal(await by('pause-cover').isVisible(), false);
+    await by('sound').uncheck();
     await by('next').click();
     assert.equal(await by('collection-count').textContent(), '1 / 12');
     await by('hint').click();
@@ -287,6 +324,86 @@ async function run() {
     const restored = await page.evaluate(() => globalThis.__quietGridCoverage__);
     add(uiMap, restored);
     add(merged, restored);
+
+    // Restored preferences, physical input guards and bounded history.
+    await page.addInitScript(() => {
+      const seed = sessionStorage.getItem('quiet-grid-test-seed');
+      if (seed !== null) {
+        localStorage.setItem('quiet-grid-v1', seed);
+        sessionStorage.removeItem('quiet-grid-test-seed');
+      }
+    });
+    await page.evaluate(() => sessionStorage.setItem('quiet-grid-test-seed', 'null'));
+    await page.reload();
+    await c(0).waitFor();
+    const nullSave = await page.evaluate(() => globalThis.__quietGridCoverage__);
+    add(uiMap, nullSave);
+    add(merged, nullSave);
+    await page.evaluate(() => sessionStorage.setItem('quiet-grid-test-seed', JSON.stringify({ active: 'forest-cap', autoGray: false })));
+    await page.reload();
+    await c(0).waitFor();
+    assert.match(await by('puzzle-level').textContent(), /INTERMEDIATE/);
+    assert.equal(await by('auto-gray').isChecked(), false);
+    await by('board').evaluate(board => {
+      // The focusin callback is assigned as a property, which Chromium need not
+      // dispatch as an IDL event handler. Exercise its target handling directly.
+      board.onfocusin({ target: board });
+      board.onfocusin({ target: board.querySelector('[data-cell="2"]') });
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+    });
+    assert.equal(await c(3).evaluate(cell => document.activeElement === cell), true);
+    await by('auto-gray').focus();
+    await page.keyboard.press('X');
+    await press(page.locator('[data-tool="1"]'), true);
+    await by('pause').click();
+    await page.locator('body').press('x');
+    await page.locator('body').press('Control+z');
+    await page.locator('body').press('Control+y');
+    await press(page.locator('[data-tool="1"]'), true);
+    await by('resume').click();
+    await c(0).dispatchEvent('pointerdown', { isPrimary: false, button: 0 });
+    await c(0).click({ button: 'middle' });
+    await marked(0, 'unknown');
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+      document.dispatchEvent(new Event('visibilitychange'));
+      delete document.hidden;
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await by('pause-cover').waitFor();
+    await by('resume').click();
+    await page.evaluate(() => window.useLegacyQuietAudio());
+    await by('sound').check();
+    await c(0).press('Space');
+    await marked(0, 'filled');
+    await c(0).press('Space');
+    await marked(0, 'unknown');
+    assert.deepEqual(await page.evaluate(() => window.quietGridTones), [390, 390, 390]);
+    await by('sound').uncheck();
+    await page.evaluate(() => {
+      const cell = document.querySelector('[data-cell="0"]');
+      for (let i = 0; i < 101; i++) cell.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true }));
+    });
+    await marked(0, 'filled');
+    await page.evaluate(() => {
+      const cell = document.querySelector('[data-cell="0"]');
+      for (let i = 0; i < 100; i++) cell.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true }));
+    });
+    assert.equal(await by('undo').isDisabled(), true);
+    await marked(0, 'filled'); // The oldest three successful edits were dropped.
+    assert.equal(await by('hint').isDisabled(), true);
+    await by('hint').dispatchEvent('click');
+    assert.equal(await by('modal').isVisible(), false);
+    await page.locator('[data-puzzle]').first().evaluate(button => {
+      button.dataset.puzzle = 'removed-puzzle';
+      button.click();
+    });
+    assert.equal(await page.getByRole('gridcell').count(), 25);
+    assert.match(await by('puzzle-level').textContent(), /BEGINNER/);
+    const additional = await page.evaluate(() => globalThis.__quietGridCoverage__);
+    add(uiMap, additional);
+    add(merged, additional);
+    assert.deepEqual(errors, []);
 
     const noStorage = await browser.newPage();
     try {
