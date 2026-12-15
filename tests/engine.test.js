@@ -178,3 +178,9 @@ test('rectangular boundary cells map correctly and cannot mutate puzzle artwork'
   }
   assert.equal(JSON.stringify(p.solution), original);
 });
+
+test('unsupported line dimensions and invalid run counts have no placements', () => {
+  for (const [length, runs] of [[31, [1]], [-1, [1]], [2.5, [1]], [5, [1, 0]], [5, [1.5]]]) {
+    assert.deepEqual(linePatterns(length, runs), []);
+  }
+});
